@@ -123,7 +123,7 @@ class MainActivity : AppCompatActivity() {
             "aa = आ   ee = ई   oo = ऊ   ai = ऐ   au = औ\n" +
             "kh ख  gh घ  ch च  chh छ  th थ  dh ध  sh श  gy ज्ञ  x क्ष\n" +
             "Capital letters (⇧): T ट  Th ठ  D ड  Dh ढ  N ण  Sh ष  M ं  H ः\n\n" +
-            "Hold a key for the small character in its corner. Hold \".\" for \"।\". Hold \",\" for emoji. Hold space to change keyboard.", 14f, C.TEXT).lin(t = dp(8)))
+            "Hold a key for the small character in its corner. Hold \".\" for \"।\". Hold \",\" for emoji. Hold space to change keyboard. Slide on space to move the cursor. 📋 pastes what you copied.", 14f, C.TEXT).lin(t = dp(8)))
         col.addView(hc)
 
         val lc = card()
@@ -134,6 +134,10 @@ class MainActivity : AppCompatActivity() {
         onOff(lc, "Capital letter at the start of a sentence", "autocap", true)
         onOff(lc, "Vibrate on key press", "vib", true)
         onOff(lc, "Sound on key press", "snd", false)
+        onOff(lc, "Show the letter above your finger", "popup", true)
+        onOff(lc, "English word suggestions (learns the words you use)", "suggest", true)
+        onOff(lc, "Two quick spaces type a full stop", "dblspace", true)
+        lc.addView(button("Forget the words it learned", C.CARD2, C.TEXT) { Words.forget(); toast("Forgotten") }.lin(t = dp(12)))
         lc.addView(label("Changes show the next time the keyboard opens.", 13f, C.SUB).lin(t = dp(10)))
         col.addView(lc)
     }

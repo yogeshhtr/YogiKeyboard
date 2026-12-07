@@ -41,6 +41,10 @@ class YogiIME : InputMethodService() {
     private var nePage2 = false
     private var forceEn = false
     private val roman = StringBuilder()
+    /** a password box: never suggest or learn */
+    private var secret = false
+    private var sugg: List<String> = emptyList()
+    private var lastSpace = 0L
 
     // handwriting
     private val hand by lazy { Hand({ onHand(it) }, { refresh() }) }
@@ -78,6 +82,8 @@ class YogiIME : InputMethodService() {
             vr == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS || vr == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
             vr == InputType.TYPE_TEXT_VARIATION_URI)
         mode = Store.int("mode", 0).coerceIn(0, 2)
+        secret = cls == InputType.TYPE_CLASS_TEXT && (vr == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            vr == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD || vr == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)
         shift = 0
         nePage2 = false
         if (page == 5) hand.use(handLang())
@@ -92,6 +98,7 @@ class YogiIME : InputMethodService() {
         kv?.clearInk()
         try { sr?.cancel() } catch (_: Exception) {}
         listening = false
+        Words.save()
     }
 
     override fun onFinishInput() {
@@ -118,6 +125,31 @@ class YogiIME : InputMethodService() {
 
     private fun eff(): Int = if (forceEn) 0 else mode
     private fun handLang(): String = if (eff() == 0) "en-US" else "ne"
+
+    private fun suggestOn() = page == 0 && eff() == 0 && !secret && Store.bool("suggest", true)
+    /** the English word just before the cursor */
+    private fun word(): String = try {
+        (currentInputConnection?.getTextBeforeCursor(26, 0)?.toString() ?: "").takeLastWhile { it.isLetter() }
+    } catch (_: Exception) { "" }
+    private fun learn() { if (suggestOn()) Words.learn(word()) }
+
+    /** sliding on the space bar moves the cursor */
+    fun cursor(dir: Int) {
+        flush()
+        sendDownUpKeyEvents(if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
+    }
+
+    /** the paste button */
+    fun paste() {
+        val ic = currentInputConnection ?: return
+        val t = try {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+        } catch (_: Exception) { null }
+        if (t.isNullOrEmpty()) { toast("Nothing copied yet"); return }
+        flush()
+        ic.commitText(t, 1)
+        refresh()
+    }
 
     private fun enterLabel(): String {
         val o = currentInputEditorInfo?.imeOptions ?: 0
@@ -148,6 +180,7 @@ class YogiIME : InputMethodService() {
         v.strip = when {
             page == 5 -> hwCands
             roman.isNotEmpty() -> listOf(Translit.to(roman), roman.toString())
+            suggestOn() -> { sugg = Words.suggest(word(), 3); sugg }
             else -> emptyList()
         }
         v.hint = when {
@@ -177,6 +210,17 @@ class YogiIME : InputMethodService() {
         if (page == 5) {
             val w = hwCands.getOrNull(i) ?: return
             if (hwPending) ic.setComposingText(w, 1)
+            return
+        }
+        if (roman.isEmpty() && suggestOn()) {
+            // finish the English word with the suggestion
+            val w = sugg.getOrNull(i) ?: return
+            val pre = word()
+            if (pre.isNotEmpty()) ic.deleteSurroundingText(pre.length, 0)
+            ic.commitText("$w ", 1)
+            Words.learn(w)
+            autoShift()
+            refresh()
             return
         }
         if (roman.isEmpty()) return
@@ -321,9 +365,23 @@ class YogiIME : InputMethodService() {
                 shift = 0; nePage2 = false
                 autoShift()
             }
-            K_SPACE -> { flush(); ic.commitText(" ", 1); autoShift() }
+            K_SPACE -> {
+                flush()
+                learn()
+                val now = System.currentTimeMillis()
+                val before = try { ic.getTextBeforeCursor(2, 0)?.toString() ?: "" } catch (_: Exception) { "" }
+                // two quick spaces after a word make a full stop
+                if ((page == 0 || page == 5) && Store.bool("dblspace", true) && now - lastSpace < 600 && before.length == 2 &&
+                    before[1] == ' ' && !before[0].isWhitespace() && before[0] !in ".,!?;:।") {
+                    ic.deleteSurroundingText(1, 0)
+                    ic.commitText(if (eff() == 0) ". " else "। ", 1)
+                    lastSpace = 0
+                } else { ic.commitText(" ", 1); lastSpace = now }
+                autoShift()
+            }
             K_ENTER -> {
                 flush()
+                learn()
                 val o = currentInputEditorInfo?.imeOptions ?: 0
                 val act = o and EditorInfo.IME_MASK_ACTION
                 if (o and EditorInfo.IME_FLAG_NO_ENTER_ACTION == 0 && (act == EditorInfo.IME_ACTION_GO || act == EditorInfo.IME_ACTION_SEARCH ||
@@ -348,6 +406,7 @@ class YogiIME : InputMethodService() {
             return
         }
         flush()
+        if (!letter) learn()
         ic.commitText(if (letter && page == 0 && shift > 0) s.uppercase() else s, 1)
         if (shift == 1) shift = 0
         if (!letter) autoShift()
@@ -378,6 +437,8 @@ class KeyboardView(private val ime: YogiIME) : View(ime) {
     private var zone = 0
     private var drawing = false
     private val paths = ArrayList<Path>()
+    private var downX = 0f
+    private var swiped = 0
     private var path: Path? = null
     private val d = resources.displayMetrics.density
 
@@ -401,8 +462,9 @@ class KeyboardView(private val ime: YogiIME) : View(ime) {
     private fun keyH(): Int = ((if (land()) 40 else listOf(44, 52, 60)[Store.int("kh", 1).coerceIn(0, 2)]) * d).toInt()
     private fun stripH(): Int = if (stripOn) (40 * d).toInt() else 0
     private fun inkH(): Int = if (!inkOn) 0 else if (land()) (keyH() * 2.4f).toInt() else keyH() * 4
-    /** the strip's two buttons take this much room on the left */
-    private fun btnW() = 48 * d
+    /** each of the strip's three buttons (voice, pen, paste) is this wide */
+    private fun btnW() = 44 * d
+    private fun wordsX() = btnW() * 3
 
     fun set(rows: List<List<Key>>, units: Float, stripOn: Boolean, inkOn: Boolean) {
         val relayout = rows.size != this.rows.size || stripOn != this.stripOn || inkOn != this.inkOn
@@ -453,9 +515,10 @@ class KeyboardView(private val ime: YogiIME) : View(ime) {
             p.color = txt; p.textSize = 20 * d
             c.drawText("🎤", btnW() / 2, mid(cy), p)
             c.drawText("✍", btnW() * 1.5f, mid(cy), p)
+            c.drawText("📋", btnW() * 2.5f, mid(cy), p)
             p.color = specC
-            c.drawRect(btnW() * 2, 8 * d, btnW() * 2 + d, sh - 8 * d, p)
-            val x0 = btnW() * 2
+            c.drawRect(wordsX(), 8 * d, wordsX() + d, sh - 8 * d, p)
+            val x0 = wordsX()
             val wide = width - x0
             if (strip.isEmpty() || micOn) {
                 p.color = if (micOn) 0xFFE53935.toInt() else sub
@@ -523,6 +586,24 @@ class KeyboardView(private val ime: YogiIME) : View(ime) {
                 c.drawText(k.alt, rr.right - 4 * d, rr.top + kh * 0.22f, p)
             }
         }
+        popup(c, kh)
+    }
+
+    /** the letter shown above your finger */
+    private fun popup(c: Canvas, kh: Float) {
+        val pc = cur ?: return
+        if (pc.key.code != 0 || !stripOn || consumed || !Store.bool("popup", true)) return
+        val w = maxOf(pc.r.width(), 46 * d)
+        val cx = pc.r.centerX().coerceIn(w / 2 + 2 * d, maxOf(w / 2 + 2 * d, width - w / 2 - 2 * d))
+        val top = maxOf(2 * d, pc.r.top - kh * 0.95f)
+        rr.set(cx - w / 2, top, cx + w / 2, top + kh * 0.92f)
+        p.style = Paint.Style.FILL
+        p.color = accent
+        c.drawRoundRect(rr, 9 * d, 9 * d, p)
+        p.color = 0xFF000000.toInt()
+        p.textAlign = Paint.Align.CENTER
+        p.textSize = kh * 0.5f
+        c.drawText(pc.key.label, rr.centerX(), mid(rr.centerY()), p)
     }
 
     // ----------------------------------------------------------------- touch
@@ -593,7 +674,7 @@ class KeyboardView(private val ime: YogiIME) : View(ime) {
                         if (drawing) path = Path().also { it.moveTo(e.getX(i), e.getY(i)) }
                         invalidate()
                     }
-                    else -> press(find(e.getX(i), e.getY(i)), pid, true)
+                    else -> { downX = e.getX(i); swiped = 0; press(find(e.getX(i), e.getY(i)), pid, true) }
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -607,7 +688,17 @@ class KeyboardView(private val ime: YogiIME) : View(ime) {
                     }
                 } else if (zone == 0) {
                     val c0 = cur
-                    if (c0 != null && !consumed && zoneAt(e.getY(i)) == 0) {
+                    if (c0 != null && c0.key.code == K_SPACE) {
+                        // slide on the space bar to move the cursor
+                        val steps = ((e.getX(i) - downX) / (11 * d)).toInt()
+                        if (!consumed && Math.abs(steps) >= 2) { consumed = true; stop(); swiped = steps; invalidate() }
+                        else if (consumed && steps != swiped) {
+                            val dir = if (steps > swiped) 1 else -1
+                            var n = Math.abs(steps - swiped)
+                            while (n-- > 0) ime.cursor(dir)
+                            swiped = steps
+                        }
+                    } else if (c0 != null && !consumed && zoneAt(e.getY(i)) == 0) {
                         val c = find(e.getX(i), e.getY(i))
                         if (c != null && c.r != c0.r) press(c, pid, false)
                     }
@@ -623,7 +714,8 @@ class KeyboardView(private val ime: YogiIME) : View(ime) {
                         feedback()
                         if (x < btnW()) ime.voice()
                         else if (x < btnW() * 2) ime.pen()
-                        else if (strip.isNotEmpty()) ime.pick((((x - btnW() * 2) / (width - btnW() * 2)) * strip.size).toInt().coerceIn(0, strip.size - 1))
+                        else if (x < wordsX()) ime.paste()
+                        else if (strip.isNotEmpty()) ime.pick((((x - wordsX()) / (width - wordsX())) * strip.size).toInt().coerceIn(0, strip.size - 1))
                     }
                     2 -> if (drawing) { path?.let { paths.add(it) }; path = null; drawing = false; ime.inkUp() }
                     else -> { val c = cur; if (c != null && !consumed) ime.onKey(c.key, false) }
