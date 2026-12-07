@@ -1,7 +1,10 @@
 package com.yogi.keyboard
 
 import android.content.Context
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -27,6 +30,21 @@ class MainActivity : AppCompatActivity() {
         col.setPadding(0, dp(24), 0, dp(24))
         sv.addView(col)
         setContentView(sv)
+        if (intent?.getBooleanExtra("mic", false) == true) askMic()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent?.getBooleanExtra("mic", false) == true) askMic()
+    }
+
+    private fun micOk() = Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    private fun askMic() { if (Build.VERSION.SDK_INT >= 23 && !micOk()) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7) }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        lastState = -1
+        draw()
     }
 
     override fun onResume() { super.onResume(); draw() }
@@ -61,12 +79,12 @@ class MainActivity : AppCompatActivity() {
         lastState = state
         col.removeAllViews()
         col.addView(label("⌨ Yogi Keyboard", 28f, C.ACCENT, true).apply { gravity = Gravity.CENTER })
-        col.addView(label("English and नेपाली · big keys · no internet permission", 14f, C.SUB).apply { gravity = Gravity.CENTER }.lin(b = dp(8)))
+        col.addView(label("English and नेपाली · big keys · handwriting · voice", 14f, C.SUB).apply { gravity = Gravity.CENTER }.lin(b = dp(8)))
 
         val sc = card()
         sc.addView(label((if (en) "✅" else "1️⃣") + " Step 1: switch on Yogi Keyboard", 16f, C.TEXT, true))
         if (!en) {
-            sc.addView(label("Android shows a standard warning for every keyboard. This one has no internet permission, so nothing you type can leave the phone.", 13f, C.SUB).lin(t = dp(4)))
+            sc.addView(label("Android shows a standard warning for every keyboard. Yogi Keyboard does not send what you type anywhere.", 13f, C.SUB).lin(t = dp(4)))
             sc.addView(button("Open keyboard settings") {
                 try { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) } catch (_: Exception) {}
             }.lin(t = dp(8)))
@@ -74,6 +92,14 @@ class MainActivity : AppCompatActivity() {
         sc.addView(label((if (ch) "✅" else "2️⃣") + " Step 2: choose it as your keyboard", 16f, C.TEXT, true).lin(t = dp(14)))
         if (en && !ch) sc.addView(button("Choose Yogi Keyboard") { imm().showInputMethodPicker() }.lin(t = dp(8)))
         col.addView(sc)
+
+        val vc = card()
+        vc.addView(label((if (micOk()) "✅" else "🎤") + " Voice typing", 16f, C.TEXT, true))
+        vc.addView(label("Tap 🎤 on the keyboard and speak. It uses the phone's speech service (Google), which may need internet, especially for Nepali.", 13f, C.SUB).lin(t = dp(4)))
+        if (!micOk()) vc.addView(button("Allow the microphone") { askMic() }.lin(t = dp(8)))
+        vc.addView(label("✍ Handwriting", 16f, C.TEXT, true).lin(t = dp(14)))
+        vc.addView(label("Tap ✍ on the keyboard and write with your finger; pause and it becomes text. The first time, each language downloads once (about 20 MB). After that it works without internet. 🌐 switches between English and Nepali writing.", 13f, C.SUB).lin(t = dp(4)))
+        col.addView(vc)
 
         val tc = card()
         tc.addView(label("Try it here", 15f, C.SUB, true))

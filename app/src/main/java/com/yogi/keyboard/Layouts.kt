@@ -70,6 +70,16 @@ object Layouts {
         listOf(Key("?123", code = K_SYM, w = 1.5f)) + ka("\\<>[]©™") + Key("⌫", code = K_DEL, w = 1.5f),
         bottom(space, false, enter, Key("ABC", code = K_ABC, w = 1.5f)))
 
+    /** the single row of keys under the handwriting pad */
+    fun hand(space: String, nepali: Boolean, enter: String) = listOf(listOf(
+        Key("ABC", code = K_ABC, w = 1.5f),
+        Key("🌐", code = K_LANG, w = 1.2f),
+        Key(","),
+        Key(space, " ", code = K_SPACE, w = 2.8f),
+        Key(".", alt = if (nepali) "।" else "?"),
+        Key("⌫", code = K_DEL),
+        Key(enter, code = K_ENTER, w = 1.5f)))
+
     /** big number pad for phone and number boxes */
     fun num(enter: String) = listOf(
         listOf(Key("1"), Key("2"), Key("3"), Key("-", alt = "+")),
